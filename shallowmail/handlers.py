@@ -22,8 +22,10 @@ from .dates import (
     find_dates_in_text,
     month_from_text,
 )
-from .ingest import _norm_msgid, _norm_subject, _ref_ids
 from .textutil import (
+    _norm_msgid,
+    _norm_subject,
+    _ref_ids,
     bilingual_expansion,
     collapse_ws,
     concepts_for_token,
@@ -412,9 +414,6 @@ def handle_job_tracking(ctx: HandlerContext) -> Dict[str, Any]:
             matched.append((sc, m, reason))
     matched.sort(key=lambda t: (_date_ts(t[1]), t[0]), reverse=True)
 
-    # Also run hybrid search (keeps retrieval tools in the loop; useful trace/context)
-    ctx.tools.call("search", query=ctx.prompt, k=6)
-
     emails = []
     for sc, m, reason in matched:
         emails.append(brief(m, match_score=round(sc, 2), reason=reason))
@@ -467,7 +466,6 @@ def _summary_sentences(text: str, max_sentences: int = 2, max_len: int = 300) ->
 
 def handle_seminar_link(ctx: HandlerContext) -> Dict[str, Any]:
     query = ctx.prompt + " seminar invitation teams link"
-    ctx.tools.call("search", query=query, k=10)
     prompt_stems = set(content_stems(ctx.prompt))
     scored: List[Tuple[float, float, Dict[str, Any]]] = []
     for m in ctx.messages:
@@ -742,9 +740,6 @@ def handle_reply_status(ctx: HandlerContext) -> Dict[str, Any]:
             scored.append((float(c.get("score", 0.1)) + 0.01, _date_ts(m), m))
             if len(scored) >= 4:
                 break
-    else:
-        # log hybrid search too (context / style examples are retrieved)
-        ctx.tools.call("search", query=ctx.prompt, k=5)
 
     if not scored:
         return {
@@ -905,7 +900,6 @@ def _build_draft_content(ctx: HandlerContext, context_msg: Optional[Dict[str, An
 
 def handle_drafting(ctx: HandlerContext) -> Dict[str, Any]:
     p_f = fold(ctx.prompt)
-    ctx.tools.call("search", query=ctx.prompt + " " + bilingual_expansion(ctx.prompt), k=8)
     context_msg: Optional[Dict[str, Any]] = None
     is_interview = bool(re.search(r"\binterview\b|\bvorstellungsgesprach|\bvorstellungsgespraech|\bgesprach", p_f))
     if is_interview:
@@ -1090,7 +1084,6 @@ def _ics_fields(events: List[Dict[str, Any]], target_date=None) -> Dict[str, Any
 
 
 def handle_schedule_lookup(ctx: HandlerContext) -> Dict[str, Any]:
-    ctx.tools.call("search", query=ctx.prompt + " exam schedule time location", k=8)
     target_date = date_reference(ctx.prompt, ctx.as_of)
     raw_prompt_tokens = content_tokens(ctx.prompt)
     spec_tokens = []
@@ -1527,8 +1520,7 @@ def _choose_quote(text: str, focus_tokens: List[str], focus_concepts: Set[str], 
 def handle_contract_qa(ctx: HandlerContext) -> Dict[str, Any]:
     p_fold = fold(ctx.prompt)
     query = ctx.prompt + " " + bilingual_expansion(ctx.prompt)
-    search_res = ctx.tools.call("search", query=query, k=15)
-    search_att_candidates = [c for c in search_res.get("candidates", []) if c.get("source_type") == "attachment"]
+    search_att_candidates: List[Dict[str, Any]] = []
 
     generic = {
         "quote", "exact", "text", "verbatim", "wortlaut", "genauen", "genaue", "does", "do",
@@ -1567,8 +1559,12 @@ def handle_contract_qa(ctx: HandlerContext) -> Dict[str, Any]:
             score += 0.5
         if focus_hit > 0 or (not focus_tokens and matched_terms):
             att_scores.append((score, len(text), att))
+    ret_scores: Dict[Any, float] = {}
+    if not att_scores:
+        # Fallback to hybrid retrieval only when the direct attachment scan found nothing
+        search_res = ctx.tools.call("search", query=query, k=15)
+        search_att_candidates = [c for c in search_res.get("candidates", []) if c.get("source_type") == "attachment"]
     # Blend with retrieval attachment candidates
-    ret_scores = {}
     for c in search_att_candidates:
         key = (c.get("attachment") or "", c.get("attachment_id"))
         ret_scores[key] = max(ret_scores.get(key, 0.0), float(c.get("score", 0.0)))

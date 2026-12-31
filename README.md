@@ -155,6 +155,29 @@ draft timestamps.
   `phone bill` ↔ `Handyrechnung`, `application` ↔ `Bewerbung`), in addition
   to char n-gram embeddings and German-aware normalisation.
 
+## Performance notes
+
+- **Lazy imports:** `--help`/`--version` avoid loading the agent stack; numpy and
+  the ingestion/document parser are imported only when a query actually needs
+  vector search or index building. SQL/scan-based intents therefore skip the
+  ~200 ms numpy import.
+- **Memory-mapped vectors:** index builds also write `vectors.npy` +
+  `vector_ids.npy` next to the SQLite DB; retrieval memory-maps them instead of
+  deserialising one SQLite blob per chunk (the SQLite `vectors` table remains
+  the source of truth). Cache schema version is `2`; old caches rebuild once.
+- **Lazy message loading:** an agent initialises with lazy message views, so
+  generic and SQL-only queries fetch only the messages they need instead of
+  loading every body up front. Handlers that scan all mail (seminar, reply,
+  drafting, schedule) load them on first iteration.
+- **Faster indexing:** ASCII fast path in text folding, precompiled
+  promo/work pattern regexes, and single-pass attachment/vector sidecar writes.
+- **Persistent mode:** `shallowmail chat` keeps the agent, index, FTS and vector
+  search in memory across prompts, amortising the ~0.2 s CLI startup.
+- Some specialised handlers now answer from exact SQL rows / direct attachment
+  scans and only fall back to hybrid `search(...)` when needed (e.g. seminar
+  fallback, reply fallback, generic questions, or contract QA without matching
+  attachments).
+
 ## Configuration
 
 | Variable | Meaning |

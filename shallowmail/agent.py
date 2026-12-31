@@ -19,11 +19,74 @@ from typing import Any, Dict, List, Optional
 from .dates import parse_as_of
 from .embeddings import LocalEmbeddingModel
 from .handlers import HANDLERS, HandlerContext, classify_intent, handle_generic
-from .ingest import archive_fingerprint
 from .llm import select_engine
 from .retrieval import HybridRetriever
 from .storage import SQLiteStore, default_home, index_archive
 from .tools import ToolExecutor
+
+
+class _LazyMessages:
+    """Loads all messages only when a handler actually iterates over the archive."""
+
+    def __init__(self, store: SQLiteStore):
+        self._store = store
+        self._loaded = False
+        self._items: List[Dict[str, Any]] = []
+        self._cache: Dict[str, Dict[str, Any]] = {}
+
+    def _ensure(self):
+        if not self._loaded:
+            self._items = self._store.all_messages()
+            self._loaded = True
+            for m in self._items:
+                self._cache[m["id"]] = m
+
+    def __iter__(self):
+        self._ensure()
+        return iter(self._items)
+
+    def __len__(self):
+        self._ensure()
+        return len(self._items)
+
+    def __getitem__(self, item):
+        self._ensure()
+        return self._items[item]
+
+
+class _LazyMsgById:
+    """Dict-like lazy message lookup by id (SQLite primary-key hits on demand)."""
+
+    def __init__(self, store: SQLiteStore, loader: _LazyMessages):
+        self._store = store
+        self._loader = loader
+        self._cache = loader._cache
+
+    def get(self, key, default=None):
+        if key in self._cache:
+            return self._cache[key]
+        m = self._store.get_message(key)
+        if m is None:
+            return default
+        self._cache[key] = m
+        return m
+
+    def __getitem__(self, key):
+        m = self.get(key, None)
+        if m is None:
+            raise KeyError(key)
+        return m
+
+    def __contains__(self, key):
+        return self.get(key, None) is not None
+
+    def __len__(self):
+        self._loader._ensure()
+        return len(self._loader)
+
+    def keys(self):
+        self._loader._ensure()
+        return self._cache.keys()
 
 
 class ShallowMailAgent:
@@ -45,8 +108,9 @@ class ShallowMailAgent:
         self.store: SQLiteStore = index_archive(archive_path, home=home, rebuild=rebuild, embedder=self.embedder)
         self.retriever = HybridRetriever(self.store, self.embedder)
         self.tools = ToolExecutor(self.store, self.retriever, self.as_of_iso)
-        self.messages = self.store.all_messages()
-        self.msg_by_id = {m["id"]: m for m in self.messages}
+        loader = _LazyMessages(self.store)
+        self.messages = loader
+        self.msg_by_id = _LazyMsgById(self.store, loader)
         self.attachments = self.store.all_attachments()
         self.attachments_by_msg: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
         for a in self.attachments:
@@ -115,6 +179,7 @@ class ShallowMailAgent:
     def query(self, prompt: str) -> Dict[str, Any]:
         prompt = (prompt or "").strip()
         self.tools.trace = []
+        self.retriever.last_trace = {}
         t0 = time.time()
         intent, confidence = classify_intent(prompt)
         ctx = self._context(prompt)
@@ -162,8 +227,8 @@ class ShallowMailAgent:
                 "embedder": self.embedder.name,
                 "reranker": self.retriever.reranker.name,
                 "intent_confidence": confidence,
-                "message_count": len(self.messages),
-                "attachment_count": len(self.attachments),
+                "message_count": int(self.store.meta.get("message_count") or 0),
+                "attachment_count": int(self.store.meta.get("attachment_count") or len(self.attachments)),
                 "draft_sent": bool(draft.get("sent")) if isinstance(draft, dict) else None,
                 "elapsed_ms": int((time.time() - t0) * 1000),
             },
@@ -181,8 +246,8 @@ class ShallowMailAgent:
         return {
             "archive": self.archive_input,
             "cache_db": str(self.store.db_path),
-            "message_count": len(self.messages),
-            "attachment_count": len(self.attachments),
+            "message_count": int(self.store.meta.get("message_count") or 0),
+            "attachment_count": int(self.store.meta.get("attachment_count") or 0),
             "user_addrs": sorted(self.store.user_addrs),
             "user_name": self.store.user_name,
             "engine": self.engine_name,

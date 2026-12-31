@@ -18,8 +18,6 @@ import os
 import re
 from typing import Dict, Iterable, List, Sequence
 
-import numpy as np
-
 from .textutil import (
     STOPWORDS,
     collapse_ws,
@@ -57,6 +55,8 @@ class HashingEmbedder:
         return concepts_for_token(tok)
 
     def embed_text(self, text: str) -> np.ndarray:
+        import numpy as np
+
         toks = [t for t in tokens(text or "") if t not in STOPWORDS and len(t) >= 2]
         stems = [stem(t) for t in toks]
         # term frequencies
@@ -86,6 +86,8 @@ class HashingEmbedder:
         return v
 
     def embed(self, texts: Sequence[str]) -> np.ndarray:
+        import numpy as np
+
         if not texts:
             return np.zeros((0, self.dim), dtype=np.float32)
         mat = np.empty((len(texts), self.dim), dtype=np.float32)
@@ -123,6 +125,8 @@ class LocalEmbeddingModel:
     def embed(self, texts: Sequence[str]) -> np.ndarray:
         if self._impl is not None:
             try:
+                import numpy as np
+
                 arr = self._impl.encode(list(texts), normalize_embeddings=True, show_progress_bar=False)
                 return np.asarray(arr, dtype=np.float32)
             except Exception:

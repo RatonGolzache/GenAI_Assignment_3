@@ -18,6 +18,8 @@ def fold(text: str) -> str:
     """Lowercase, strip accents, expand German umlauts and ß to ASCII."""
     if not text:
         return ""
+    if text.isascii():
+        return text.lower()
     text = text.lower().replace("\u00df", "ss")
     text = unicodedata.normalize("NFKD", text)
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
@@ -293,6 +295,42 @@ def expand_query(text: str) -> List[str]:
 
 def strip_accents_keep_case(text: str) -> str:
     return fold(text)
+
+
+# ---------------------------------------------------------------------------
+# Message-ID / subject helpers (shared by ingest and handlers)
+# ---------------------------------------------------------------------------
+def _norm_msgid(value: str) -> str:
+    if not value:
+        return ""
+    m = re.search(r"<([^>]+)>", value)
+    v = m.group(1) if m else value
+    return v.strip().strip("<>").lower()
+
+
+def _ref_ids(value) -> List[str]:
+    if not value:
+        return []
+    if isinstance(value, list):
+        out = []
+        for v in value:
+            out.extend(_ref_ids(v))
+        return out
+    s = str(value)
+    found = re.findall(r"<([^>]+)>", s)
+    if found:
+        return [f.strip().lower() for f in found if f.strip()]
+    return [p.strip().lower() for p in s.split() if p.strip()]
+
+
+def _norm_subject(subject: str) -> str:
+    s = subject or ""
+    prev = None
+    while prev != s:
+        prev = s
+        s = re.sub(r"^\s*(?:re|fw|fwd|aw|wg|tr|antwort|回复)\s*(?:\[\d+\])?\s*[:：]\s*", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+", " ", s).strip().lower()
+    return s
 
 
 # ---------------------------------------------------------------------------

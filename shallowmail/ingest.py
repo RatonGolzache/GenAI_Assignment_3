@@ -35,9 +35,18 @@ from .documents import (
     ics_to_text,
     parse_eml_bytes,
 )
-from .textutil import collapse_ws, content_tokens, extract_urls, fold, tokens
+from .archive import IGNORED_DIRS, archive_fingerprint, iter_archive_files
+from .textutil import (
+    _norm_msgid,
+    _norm_subject,
+    _ref_ids,
+    collapse_ws,
+    content_tokens,
+    extract_urls,
+    fold,
+    tokens,
+)
 
-IGNORED_DIRS = {".git", ".shallowmail", "__pycache__", ".venv", "node_modules", ".idea", ".pytest_cache"}
 MANIFEST_NAMES = {"manifest.json", "mailbox.json", "account.json", "config.json", "user.json", "settings.json"}
 TEXT_DOC_EXTS = {".pdf", ".docx", ".ics", ".txt", ".md", ".text", ".html", ".htm"}
 MAIL_EXTS = {".eml", ".jsonl", ".ndjson", ".json", ".mbox"}
@@ -171,29 +180,6 @@ def _addresses(value) -> List[Tuple[str, str]]:
         for m in _EMAIL_RE.finditer(s):
             out.append(("", m.group(0).lower()))
     return out
-
-
-def _norm_msgid(value: str) -> str:
-    if not value:
-        return ""
-    m = re.search(r"<([^>]+)>", value)
-    v = m.group(1) if m else value
-    return v.strip().strip("<>").lower()
-
-
-def _ref_ids(value) -> List[str]:
-    if not value:
-        return []
-    if isinstance(value, list):
-        out = []
-        for v in value:
-            out.extend(_ref_ids(v))
-        return out
-    s = str(value)
-    found = re.findall(r"<([^>]+)>", s)
-    if found:
-        return [f.strip().lower() for f in found if f.strip()]
-    return [p.strip().lower() for p in s.split() if p.strip()]
 
 
 def _folder_kind(value) -> Optional[str]:
@@ -363,7 +349,7 @@ def _explicit_importance(d: Dict[str, Any], headers: Dict[str, str]) -> Optional
 # ---------------------------------------------------------------------------
 # Newsletter / importance heuristics
 # ---------------------------------------------------------------------------
-_PROMO_PATTERNS = [
+_PROMO_PATTERNS = [re.compile(p) for p in [
     r"\bsale\b", r"\bsales\b", r"\b\d{1,2}\s*%\s*(?:off|rabatt|discount|gratis)?", r"\brabatt",
     r"\bdiscount", r"\bgutschein", r"\bcoupon", r"\bpromo(?:tion)?\b", r"\bdeal(?:s)?\b",
     r"\bblack friday\b", r"\bcyber monday\b", r"\bfree shipping\b", r"\bversandkostenfrei",
@@ -371,18 +357,18 @@ _PROMO_PATTERNS = [
     r"\bsave\b", r"\bgewinnspiel\b", r"\bangebot(?:e|en)?\b", r"\baktion(?:en)?\b",
     r"\bshop\b", r"\bstore\b", r"\bfashion\b", r"\bfitness\b", r"\blifestyle\b",
     r"\btravel\b", r"\brecipe", r"\bhoroscope\b", r"\bquiz\b", r"\bexklusiv", r"\bexclusive\b",
-]
-_WORK_PATTERNS = [
+]]
+_WORK_PATTERNS = [re.compile(p) for p in [
     r"\bwork\b", r"\bworkplace\b", r"\bbusiness\b", r"\bindustry\b", r"\bprofessional\b",
     r"\bresearch\b", r"\btech(?:nology)?\b", r"\bengineering\b", r"\bfinance\b",
     r"\bmanagement\b", r"\bstrategy\b", r"\banalysis\b", r"\breport\b", r"\bjournal\b",
     r"\bconference\b", r"\bleadership\b", r"\bcareer\b", r"\bdata\b", r"\bscience\b",
     r"\bacademic\b", r"\buniversity\b", r"\benterprise\b", r"\bexecutive\b",
-]
+]]
 
 
-def _count_patterns(patterns: List[str], text: str) -> int:
-    return sum(1 for p in patterns if re.search(p, text))
+def _count_patterns(patterns, text: str) -> int:
+    return sum(1 for p in patterns if p.search(text))
 
 
 def compute_newsletter_and_importance(mail: MailRecord):
@@ -460,51 +446,6 @@ def compute_newsletter_and_importance(mail: MailRecord):
     if not is_news and re.search(r"\b(hi|hey|hello|hallo|liebe|lieber)\b", body_f[:400]) and "?" in mail.body[:800]:
         score += 20.0
     mail.importance = max(0.0, min(100.0, score))
-
-
-# ---------------------------------------------------------------------------
-# Archive scanning
-# ---------------------------------------------------------------------------
-def iter_archive_files(root: Path) -> List[Path]:
-    root = Path(root)
-    if root.is_file():
-        return [root]
-    out: List[Path] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d.lower() not in IGNORED_DIRS and not d.startswith(".shallowmail"))
-        for fn in sorted(filenames):
-            if fn.startswith(".") and fn not in (".eml",):
-                # skip hidden/system files such as .DS_Store, Thumbs.db handled below
-                if fn.lower() in (".ds_store", "thumbs.db", "desktop.ini"):
-                    continue
-            out.append(Path(dirpath) / fn)
-    return out
-
-
-def archive_fingerprint(root: Path) -> str:
-    root = Path(root)
-    files = iter_archive_files(root)
-    h = hashlib.sha256()
-    if root.is_file():
-        h.update(root.name.encode("utf-8", "replace"))
-        st = root.stat()
-        h.update(f"{st.st_size}:{st.st_mtime_ns}".encode())
-    else:
-        h.update(str(root.resolve()).lower().encode("utf-8", "replace"))
-        for f in files:
-            try:
-                st = f.stat()
-                rel = f.relative_to(root).as_posix()
-                content_hash = ""
-                if st.st_size <= 4_000_000:
-                    try:
-                        content_hash = hashlib.sha256(f.read_bytes()).hexdigest()
-                    except Exception:
-                        content_hash = ""
-                h.update(f"{rel}|{st.st_size}|{st.st_mtime_ns}|{content_hash}\n".encode("utf-8", "replace"))
-            except Exception:
-                continue
-    return h.hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -1097,16 +1038,6 @@ def infer_user_identity(mails: List[MailRecord], manifest: Dict[str, Any]) -> Tu
 # ---------------------------------------------------------------------------
 # Thread graph (union-find)
 # ---------------------------------------------------------------------------
-def _norm_subject(subject: str) -> str:
-    s = subject or ""
-    prev = None
-    while prev != s:
-        prev = s
-        s = re.sub(r"^\s*(?:re|fw|fwd|aw|wg|tr|antwort|回复)\s*(?:\[\d+\])?\s*[:：]\s*", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"\s+", " ", s).strip().lower()
-    return s
-
-
 def build_thread_graph(mails: List[MailRecord]):
     n = len(mails)
     parent_uf = list(range(n))

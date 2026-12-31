@@ -20,12 +20,9 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-import numpy as np
-
+from .archive import archive_fingerprint, iter_archive_files
 from .dates import to_iso, to_ts
-from .documents import extract_ics
 from .embeddings import EMBED_DIM, LocalEmbeddingModel
-from .ingest import ArchiveData, archive_fingerprint, iter_archive_files, load_archive
 from .textutil import content_tokens, index_tokens
 
 SCHEMA = """
@@ -278,8 +275,9 @@ class SQLiteStore:
         except Exception:
             self.user_addrs = set()
         self.user_name = self.meta.get("user_name", "")
-        self._vectors: Optional[Tuple[np.ndarray, np.ndarray]] = None
+        self._vectors: Optional[Tuple[Any, Any]] = None
         self._vector_id_to_row: Optional[Dict[int, int]] = None
+        self._vector_norms = None
 
     # -- lifecycle ---------------------------------------------------------
     def close(self):
@@ -387,10 +385,26 @@ class SQLiteStore:
             return []
         return [(int(r["chunk_id"]), float(r["score"])) for r in rows]
 
-    def load_vectors(self) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    def load_vectors(self):
         if self._vectors is None:
+            # Fast path: memory-mapped contiguous vectors written at index time
+            vec_file = self.base_dir / "vectors.npy" if self.base_dir is not None else None
+            ids_file = self.base_dir / "vector_ids.npy" if self.base_dir is not None else None
+            if vec_file is not None and vec_file.exists() and ids_file.exists():
+                try:
+                    import numpy as np
+
+                    mat = np.load(vec_file, mmap_mode="r")
+                    ids = np.load(ids_file)
+                    if mat.ndim == 2 and ids.ndim == 1 and mat.shape[0] == ids.shape[0]:
+                        self._vectors = (ids.astype(np.int64, copy=False), mat)
+                        return self._vectors
+                except Exception:
+                    pass
+            import numpy as np
+
             ids: List[int] = []
-            vecs: List[np.ndarray] = []
+            vecs: List[Any] = []
             for row in self.conn.execute("SELECT chunk_id, dim, vec FROM vectors ORDER BY chunk_id"):
                 arr = np.frombuffer(row["vec"], dtype=np.float32)
                 ids.append(int(row["chunk_id"]))
@@ -400,15 +414,20 @@ class SQLiteStore:
             self._vectors = (id_arr, mat)
         return self._vectors
 
-    def vector_search(self, query_vec: np.ndarray, limit: int = 60) -> List[Tuple[int, float]]:
+    def vector_search(self, query_vec, limit: int = 60) -> List[Tuple[int, float]]:
+        import numpy as np
+
         id_arr, mat = self.load_vectors()
         if id_arr.size == 0:
             return []
         q = np.asarray(query_vec, dtype=np.float32).reshape(-1)
         if q.shape[0] != mat.shape[1]:
             return []
-        norms = np.linalg.norm(mat, axis=1)
-        norms[norms == 0] = 1.0
+        norms = self._vector_norms
+        if norms is None or getattr(norms, "shape", (0,))[0] != mat.shape[0]:
+            norms = np.linalg.norm(mat, axis=1)
+            norms[norms == 0] = 1.0
+            self._vector_norms = norms
         sims = (mat @ q) / norms
         if limit >= sims.shape[0]:
             idx = np.argsort(-sims)
@@ -484,7 +503,7 @@ def index_archive(archive_path, home=None, rebuild: bool = False, embedder: Opti
     if db_path.exists() and not rebuild:
         try:
             store = SQLiteStore(db_path, base_dir=cache_dir)
-            if store.meta.get("fingerprint") == fp and store.meta.get("schema_version") == "1":
+            if store.meta.get("fingerprint") == fp and store.meta.get("schema_version") == "2":
                 return store
             store.close()
         except Exception:
@@ -500,7 +519,9 @@ def index_archive(archive_path, home=None, rebuild: bool = False, embedder: Opti
         except Exception:
             pass
 
-    data: ArchiveData = load_archive(archive)
+    from .ingest import load_archive
+
+    data = load_archive(archive)
     raw_dir = cache_dir / "raw"
     try:
         _mirror_raw_archive(archive, raw_dir)
@@ -511,7 +532,7 @@ def index_archive(archive_path, home=None, rebuild: bool = False, embedder: Opti
     conn = sqlite3.connect(str(tmp_path))
     conn.executescript(SCHEMA)
     meta = {
-        "schema_version": "1",
+        "schema_version": "2",
         "fingerprint": fp,
         "archive_path": str(archive.resolve()),
         "built_at": to_iso(__import__("datetime").datetime.now().astimezone()),
@@ -597,7 +618,10 @@ def index_archive(archive_path, home=None, rebuild: bool = False, embedder: Opti
             chunk_id_for_embed.append(cid)
             texts_for_embed.append(index_text)
 
+    vectors = None
     if texts_for_embed:
+        import numpy as np
+
         vectors = embedder.embed(texts_for_embed)
         conn.executemany(
             "INSERT INTO vectors(chunk_id, dim, vec) VALUES (?,?,?)",
@@ -611,6 +635,22 @@ def index_archive(archive_path, home=None, rebuild: bool = False, embedder: Opti
         conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)", (k, str(v)))
     conn.commit()
     conn.close()
+
+    # Fast mmap sidecar for vector search (DB table remains the source of truth)
+    if vectors is not None:
+        try:
+            import numpy as np
+
+            vec_tmp = cache_dir / f"vectors.tmp.{os.getpid()}.npy"
+            ids_tmp = cache_dir / f"vector_ids.tmp.{os.getpid()}.npy"
+            with open(vec_tmp, "wb") as fh:
+                np.save(fh, np.asarray(vectors, dtype=np.float32))
+            with open(ids_tmp, "wb") as fh:
+                np.save(fh, np.asarray(chunk_id_for_embed, dtype=np.int64))
+            os.replace(vec_tmp, cache_dir / "vectors.npy")
+            os.replace(ids_tmp, cache_dir / "vector_ids.npy")
+        except Exception:
+            pass
 
     try:
         os.replace(tmp_path, db_path)

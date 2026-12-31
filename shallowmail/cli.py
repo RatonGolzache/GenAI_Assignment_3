@@ -18,7 +18,6 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from . import __version__
-from .agent import ShallowMailAgent
 
 
 def _json_default(obj):
@@ -95,6 +94,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "query":
+            from .agent import ShallowMailAgent
+
             as_of = args.as_of or datetime.now().astimezone().isoformat(timespec="seconds")
             with ShallowMailAgent(
                 args.archive, as_of=as_of, home=args.home, engine=args.engine,
@@ -107,6 +108,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 _emit(result, pretty=bool(getattr(args, "pretty", False)))
             return 0
         if args.command == "index":
+            from .agent import ShallowMailAgent
+
             with ShallowMailAgent(
                 args.archive, as_of=datetime.now().astimezone().isoformat(timespec="seconds"),
                 home=args.home, engine="local", rebuild=args.rebuild, verbose=args.verbose,
@@ -123,6 +126,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             }, pretty=True)
             return 0
         if args.command == "status":
+            from .agent import ShallowMailAgent
+
             with ShallowMailAgent(
                 args.archive, as_of=datetime.now().astimezone().isoformat(timespec="seconds"),
                 home=args.home, engine="local", rebuild=False, verbose=args.verbose,
@@ -131,6 +136,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             _emit(info, pretty=True)
             return 0
         if args.command == "drafts":
+            from .agent import ShallowMailAgent
+
             with ShallowMailAgent(
                 args.archive, as_of=datetime.now().astimezone().isoformat(timespec="seconds"),
                 home=args.home, engine="local", verbose=args.verbose,
@@ -139,6 +146,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             _emit({"drafts": drafts}, pretty=True)
             return 0
         if args.command == "chat":
+            from .agent import ShallowMailAgent
+
             as_of = args.as_of or datetime.now().astimezone().isoformat(timespec="seconds")
             with ShallowMailAgent(
                 args.archive, as_of=as_of, home=args.home, engine=args.engine,

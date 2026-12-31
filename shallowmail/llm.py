@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import urllib.error
-import urllib.request
 from typing import Any, Dict, List, Optional
 
 PREFERRED_MODELS = [
@@ -31,6 +29,8 @@ class OllamaEngine:
 
     def list_models(self, timeout: float = 1.5) -> List[str]:
         try:
+            import urllib.request
+
             req = urllib.request.Request(self.base_url + "/api/tags", method="GET")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
@@ -72,6 +72,8 @@ class OllamaEngine:
         return None
 
     def chat(self, messages: List[Dict[str, str]], stream: bool = True, timeout: float = 120.0) -> str:
+        import urllib.request
+
         model = self.resolve_model()
         if not model:
             raise RuntimeError("No local Ollama model available")
