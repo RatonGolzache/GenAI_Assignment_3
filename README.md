@@ -1,8 +1,11 @@
 ## Models used
 
 Free Gemini Browser App: Auto
+
 Gemini Plus Browser App: Helium, low thinking
+
 Gemini Plus Browser App: Helium, high thinking
+
 OpenCode CLI: DeepSeek V4.1 Flash 1214 (Free), max thinking
 
 
