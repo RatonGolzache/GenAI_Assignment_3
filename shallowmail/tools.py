@@ -49,7 +49,12 @@ class ToolExecutor:
             self._record(name, {"sql": kwargs.get("sql") or kwargs.get("query") or "", "params": kwargs.get("params")}, res, ok, summary)
             return res
         if name == "search":
-            res = self.search(kwargs.get("query") or "", k=int(kwargs.get("k") or kwargs.get("top_k") or 10), source=kwargs.get("source"))
+            res = self.search(
+                kwargs.get("query") or "",
+                k=int(kwargs.get("k") or kwargs.get("top_k") or 10),
+                source=kwargs.get("source"),
+                full=bool(kwargs.get("full")),
+            )
             self._record(name, {"query": kwargs.get("query"), "k": kwargs.get("k") or kwargs.get("top_k") or 10, "source": kwargs.get("source")}, res, True, f"{len(res.get('candidates', []))} candidate(s)")
             return res
         if name == "get_script":
@@ -114,7 +119,7 @@ class ToolExecutor:
         except Exception as exc:
             return {"error": str(exc)}
 
-    def search(self, query: str, k: int = 10, source: Optional[str] = None) -> Dict[str, Any]:
+    def search(self, query: str, k: int = 10, source: Optional[str] = None, full: bool = False) -> Dict[str, Any]:
         k = max(1, min(int(k or 10), 30))
         cands = self.retriever.search(query, top_k=k, source_filter=source if source in ("email", "attachment") else None)
         out = []
@@ -130,7 +135,7 @@ class ToolExecutor:
                 "score": round(float(c.get("score", 0.0)), 5),
                 "bm25_rank": c.get("bm25_rank"),
                 "vec_rank": c.get("vec_rank"),
-                "text": snippet(c.get("text", ""), 420),
+                "text": (c.get("text") or "") if full else snippet(c.get("text", ""), 420),
             })
         return {"candidates": out, "retrieval": dict(self.retriever.last_trace)}
 

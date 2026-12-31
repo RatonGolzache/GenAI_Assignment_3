@@ -164,4 +164,21 @@ draft timestamps.
 | `OLLAMA_HOST` | Ollama base URL (default `http://127.0.0.1:11434`) |
 | `SHALLOWMAIL_EMBED_MODEL` | Local `sentence-transformers` BGE-M3 model path/name (offline `local_files_only=True`) |
 | `SHALLOWMAIL_RERANK_MODEL` | Local BGE reranker model path/name |
+| `SHALLOWMAIL_MIN_RELEVANCE` | Generic-answer minimum reranker score (default `0.20`, range 0–1) |
+| `SHALLOWMAIL_MIN_COVERAGE` | Generic-answer minimum fraction of meaningful query terms grounded in a result (default `0.60`, range 0–1) |
+
+### Generic-answer relevance cutoff
+
+Open-ended questions that don’t match a specialised handler go through the
+generic retrieval fallback. A result is only returned if it passes **both**:
+
+1. the reranker relevance score (`score >= SHALLOWMAIL_MIN_RELEVANCE`, default `0.20`), and
+2. query-term coverage — direct or bilingual concept match of at least
+   `SHALLOWMAIL_MIN_COVERAGE` (default `0.60`) of the prompt’s meaningful terms
+   (sender, subject, attachment name and chunk text are checked).
+
+If nothing passes, ShallowMail returns no emails/citations and says it could
+not find anything relevant enough in the archive instead of surfacing weak
+matches. The decision is reported in `meta.relevance`. Set both variables to
+`0` to disable the gate, or raise them for stricter answers.
 

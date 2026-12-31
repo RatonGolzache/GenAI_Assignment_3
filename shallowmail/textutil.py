@@ -52,7 +52,9 @@ STOPWORDS: Set[str] = {
     "replied", "answer", "answered", "draft", "write", "compose", "asking",
     "ask", "whether", "group", "how", "many", "much", "months", "month",
     "related", "subscribed", "all", "s", "t", "also", "just", "like", "one",
-    "two", "using", "used", "use",
+    "two", "using", "used", "use", "summarize", "summarise", "summary", "overview",
+    "mention", "mentions", "mentioned", "mentioning", "explain", "concerning",
+    "regarding", "latest", "containing", "contain", "contains",
     # German
     "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem",
     "einer", "eines", "und", "oder", "aber", "wenn", "dann", "als", "von",
@@ -70,6 +72,8 @@ STOPWORDS: Set[str] = {
     "beschreibung", "vollstandig", "vollstandigen", "wichtige", "unwichtige",
     "reihenfolge", "letzte", "letzten", "woche", "wochen", "heute", "morgen",
     "gestern", "empfangen", "erhalten", "erhaltene", "meine", "meiner", "einen",
+    "erwahnen", "erwahnt", "erwahnte", "erwahnen", "zusammenfassen", "zusammenfassung",
+    "uberblick", "erklaren", "bezuglich", "hinsichtlich",
 }
 
 

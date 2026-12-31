@@ -135,7 +135,7 @@ class ShallowMailAgent:
                 + str(result.get("answer", ""))
             )
 
-        if intent == "generic" and self.llm_mode == "ollama" and self.llm is not None:
+        if intent == "generic" and self.llm_mode == "ollama" and self.llm is not None and (result.get("emails") or result.get("citations")):
             refined = self._llm_refine_general(ctx, result)
             if refined:
                 result["answer"] = refined
@@ -170,6 +170,8 @@ class ShallowMailAgent:
         }
         if self.retriever.last_trace:
             out["meta"]["retrieval"] = self.retriever.last_trace
+        if result.get("relevance"):
+            out["meta"]["relevance"] = result["relevance"]
         if error_note:
             out["meta"]["error"] = error_note
         return out

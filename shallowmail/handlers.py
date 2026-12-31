@@ -9,6 +9,7 @@ stay exact and grounded.
 """
 from __future__ import annotations
 
+import os
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -1692,22 +1693,115 @@ def handle_contract_qa(ctx: HandlerContext) -> Dict[str, Any]:
 # ===========================================================================
 # Generic fallback + dispatcher
 # ===========================================================================
+DEFAULT_MIN_RELEVANCE = 0.20
+DEFAULT_MIN_COVERAGE = 0.60
+
+
+def _env_unit_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+    except Exception:
+        return default
+    if val < 0.0:
+        return 0.0
+    if val > 1.0:
+        return 1.0
+    return val
+
+
+def _relevance_settings():
+    return (
+        _env_unit_float("SHALLOWMAIL_MIN_RELEVANCE", DEFAULT_MIN_RELEVANCE),
+        _env_unit_float("SHALLOWMAIL_MIN_COVERAGE", DEFAULT_MIN_COVERAGE),
+    )
+
+
+def _query_coverage_terms(prompt: str):
+    """Meaningful query terms: (stem, concept set, raw token), deduped by stem."""
+    terms = []
+    seen = set()
+    for t in content_tokens(prompt):
+        st = stem(t)
+        if not st or st in seen:
+            continue
+        seen.add(st)
+        terms.append((st, set(concepts_for_token(t)), t))
+    return terms
+
+
+def _candidate_coverage(cand: Dict[str, Any], q_terms) -> Tuple[float, List[str]]:
+    """Fraction of meaningful query terms grounded in the candidate (direct stem or DE/EN concept)."""
+    if not q_terms:
+        return 0.0, []
+    text = " ".join([
+        cand.get("sender") or "",
+        cand.get("subject") or "",
+        cand.get("attachment") or "",
+        cand.get("text") or "",
+    ])
+    doc_tokens = tokens(text)
+    doc_stems = {stem(t) for t in doc_tokens}
+    doc_concepts = set()
+    for t in doc_tokens:
+        doc_concepts.update(concepts_for_token(t))
+    matched: List[str] = []
+    for st, concepts, raw in q_terms:
+        hit = st in doc_stems
+        if not hit and concepts and (concepts & doc_concepts):
+            hit = True
+        if hit:
+            matched.append(raw)
+    return len(matched) / len(q_terms), matched
+
+
+def _filter_relevant_candidates(cands: List[Dict[str, Any]], q_terms, min_score: float, min_coverage: float) -> List[Dict[str, Any]]:
+    """Keep candidates passing both the reranker relevance cutoff and query-term coverage."""
+    if not q_terms:
+        return []
+    kept = []
+    for c in cands:
+        try:
+            score = float(c.get("score") or 0.0)
+        except Exception:
+            score = 0.0
+        coverage, matched = _candidate_coverage(c, q_terms)
+        if score >= min_score and coverage >= min_coverage:
+            c = dict(c)
+            c["_coverage"] = round(coverage, 3)
+            c["_matched_terms"] = matched
+            kept.append(c)
+    return kept
+
+
 def handle_generic(ctx: HandlerContext) -> Dict[str, Any]:
     query = ctx.prompt + " " + bilingual_expansion(ctx.prompt)
-    res = ctx.tools.call("search", query=query, k=10)
+    res = ctx.tools.call("search", query=query, k=10, full=True)
     cands = res.get("candidates", [])
+    min_score, min_coverage = _relevance_settings()
+    q_terms = _query_coverage_terms(ctx.prompt)
+    relevant = _filter_relevant_candidates(cands, q_terms, min_score, min_coverage)
+    relevance_info = {
+        "min_score": min_score,
+        "min_coverage": min_coverage,
+        "query_terms": [raw for _, _, raw in q_terms],
+        "candidates_considered": len(cands),
+        "candidates_kept": len(relevant),
+    }
     seen = set()
     emails = []
-    for c in cands:
+    for c in relevant:
         if c.get("source_type") == "email" and c.get("message_id") and c["message_id"] not in seen:
             m = ctx.msg_by_id.get(c["message_id"])
             if m:
                 seen.add(c["message_id"])
-                emails.append(brief(m, score=c.get("score")))
+                emails.append(brief(m, score=c.get("score"), coverage=c.get("_coverage")))
         if len(emails) >= 5:
             break
     citations = []
-    for c in cands:
+    for c in relevant:
         if c.get("source_type") == "attachment" and c.get("attachment"):
             citations.append({
                 "attachment": c.get("attachment"),
@@ -1716,6 +1810,7 @@ def handle_generic(ctx: HandlerContext) -> Dict[str, Any]:
                 "page": None,
                 "kind": "retrieval_snippet",
                 "score": c.get("score"),
+                "coverage": c.get("_coverage"),
             })
         if len(citations) >= 2:
             break
@@ -1727,7 +1822,10 @@ def handle_generic(ctx: HandlerContext) -> Dict[str, Any]:
     elif citations:
         answer = f'From "{citations[0]["attachment"]}": "{citations[0]["quote"]}"'
     else:
-        answer = "I could not find any emails or documents matching your request in the archive."
+        answer = (
+            "I could not find anything in the archive that is relevant enough to answer your request. "
+            "Try rephrasing with names, dates, or keywords that appear in your emails."
+        )
     return {
         "intent": "generic",
         "answer": answer,
@@ -1735,6 +1833,7 @@ def handle_generic(ctx: HandlerContext) -> Dict[str, Any]:
         "groups": [],
         "citations": citations,
         "draft": None,
+        "relevance": relevance_info,
     }
 
 
